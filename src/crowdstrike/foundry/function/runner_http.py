@@ -1,29 +1,20 @@
 """HTTP runner for CrowdStrike Foundry Function FDK."""
 import json
 import os
-from sys import stdout
-from http.client import INTERNAL_SERVER_ERROR
+from http.client import BAD_REQUEST, INTERNAL_SERVER_ERROR
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from logging import Formatter, Logger, StreamHandler, getLogger
+from logging import Logger
 import python_multipart
-from typing import Dict, List, Union
+from typing import Union
 from crowdstrike.foundry.function.context import ctx_request
-from crowdstrike.foundry.function.mapping import canonize_header, dict_to_request, response_to_dict
+from crowdstrike.foundry.function.mapping import dict_to_request
 from crowdstrike.foundry.function.model import APIError, FDKException, Request, Response
 from crowdstrike.foundry.function.router import Router
-from crowdstrike.foundry.function.runner import RunnerBase
+from crowdstrike.foundry.function.runner import RunnerBase, new_logger, render_response
 
 
-def _new_http_logger() -> Logger:
-    f = Formatter('%(asctime)s [%(levelname)s]  %(filename)s %(funcName)s:%(lineno)d  ->  %(message)s')
-
-    h = StreamHandler(stdout)
-    h.setFormatter(f)
-
-    logger = getLogger("cs-logger")
-    logger.setLevel('DEBUG')
-    logger.addHandler(h)
-    return logger
+def _internal_error() -> APIError:
+    return APIError(code=INTERNAL_SERVER_ERROR, message='Internal Server Error')
 
 
 class HTTPRunner(RunnerBase):
@@ -38,7 +29,7 @@ class HTTPRunner(RunnerBase):
         """Start the HTTP server and listen for requests."""
         logger = kwargs.get('logger', None)
         if logger is None:
-            logger = _new_http_logger()
+            logger = new_logger()
         HTTPRequestHandler.bind_logger(logger)
 
         HTTPRequestHandler.bind_router(self.router)
@@ -91,13 +82,22 @@ class HTTPRequestHandler(BaseHTTPRequestHandler):
         self._exec_request()
 
     def _exec_request(self):
-        HTTPRequestHandler._logger.info('received request')
-        req = self._read_request()
+        logger = HTTPRequestHandler._logger
+        logger.info('received request')
+        try:
+            req = self._read_request()
+        except Exception as e:
+            logger.warning(f'invalid request payload: {e!r}')
+            self._write_response(Request(), Response(errors=[APIError(code=BAD_REQUEST, message=f'Bad Request: {e}')]))
+            return
         ctx_request.set(req)
         try:
-            resp = HTTPRequestHandler._router.route(req, logger=HTTPRequestHandler._logger)
+            resp = HTTPRequestHandler._router.route(req, logger=logger)
         except FDKException as fe:
             resp = Response(errors=[APIError(code=fe.code, message=fe.message)])
+        except Exception:
+            logger.exception('unhandled exception in function handler')
+            resp = Response(errors=[_internal_error()])
         self._write_response(req, resp)
 
     def _read_request(self) -> Request:
@@ -108,7 +108,7 @@ class HTTPRequestHandler(BaseHTTPRequestHandler):
             else:
                 payload = self._read_json_request()
             return dict_to_request(payload)
-        return dict_to_request('')
+        return dict_to_request({})
 
     def _read_json_request(self) -> dict:
         content_len = int(self.headers.get('Content-Length', 0))
@@ -145,21 +145,13 @@ class HTTPRequestHandler(BaseHTTPRequestHandler):
         return req
 
     def _write_response(self, req: Request, resp: Union[Response, None]):
-        if resp is None or not isinstance(resp, Response):
-            msg = f'Object is not of type {Response.__base__.__name__}. Got {type(resp)} instead.'
-            resp = Response(errors=[APIError(code=INTERNAL_SERVER_ERROR, message=msg)])
-
-        if resp.code == 0 and resp.errors is not None and len(resp.errors) > 0:
-            for e in resp.errors:
-                e_code = e.code
-                if type(e_code) is not int and e_code is not None:
-                    e_code = int(e_code)
-                if type(e_code) is int and 100 <= e.code and resp.code < e.code < 600:
-                    resp.code = e_code
-
-        resp.header = self._resp_headers(req, resp)
-        payload_dict = response_to_dict(resp)
-        payload = json.dumps(payload_dict)
+        logger = HTTPRequestHandler._logger
+        try:
+            resp, payload = render_response(req, resp, logger)
+        except Exception:
+            logger.exception('cannot serialize the function response')
+            resp, payload = render_response(req, Response(errors=[_internal_error()]), logger)
+        payload = payload.encode('utf-8')
 
         self.send_response(resp.code)
         self.send_header('Content-Length', str(len(payload)))
@@ -167,29 +159,4 @@ class HTTPRequestHandler(BaseHTTPRequestHandler):
         for k, v in resp.header.items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(payload.encode('utf-8'))
-
-    def _resp_headers(self, req: Request, resp: Response):
-        headers = {}
-        if resp.header is not None and len(resp.header) > 0:
-            for k, v in resp.header.items():
-                if v is None or len(v) == 0:
-                    continue
-                headers[canonize_header(k)] = v
-
-        if req.params is None or req.params.header is None or len(req.params.header) == 0:
-            return headers
-
-        req_header = req.params.header
-        self._take_header('X-Cs-Executionid', req_header, headers)
-        self._take_header('X-Cs-Origin', req_header, headers)
-        self._take_header('X-Cs-Traceid', req_header, headers)
-
-        headers = {k: ';'.join(v) for k, v in headers}
-        return headers
-
-    def _take_header(self, key: str, src_header: Dict[str, List[str]], dst_header: Dict[str, List[str]]):
-        value = src_header.get(key, [])
-        if len(value) == 0:
-            return
-        dst_header[key] = value
+        self.wfile.write(payload)
