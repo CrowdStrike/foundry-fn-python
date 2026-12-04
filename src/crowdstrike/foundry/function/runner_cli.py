@@ -1,28 +1,11 @@
 """CLI runner for CrowdStrike Foundry Functions FDK."""
 import argparse
 import json
-from logging import Formatter, Logger, StreamHandler, getLogger
-from sys import stdout
-from typing import Dict, List, Union
+from typing import Union
 from crowdstrike.foundry.function.context import ctx_request
-from crowdstrike.foundry.function.mapping import canonize_header, dict_to_request, response_to_dict
+from crowdstrike.foundry.function.mapping import dict_to_request
 from crowdstrike.foundry.function.model import APIError, FDKException, Request, Response
-from crowdstrike.foundry.function.runner import RunnerBase
-
-
-INTERNAL_SERVER_ERROR = 500
-
-
-def _new_cli_logger() -> Logger:
-    f = Formatter('%(asctime)s [%(levelname)s]  %(filename)s %(funcName)s:%(lineno)d  ->  %(message)s')
-
-    h = StreamHandler(stdout)
-    h.setFormatter(f)
-
-    logger = getLogger("cs-logger")
-    logger.setLevel('DEBUG')
-    logger.addHandler(h)
-    return logger
+from crowdstrike.foundry.function.runner import RunnerBase, new_logger, render_response
 
 
 class CLIRunner(RunnerBase):
@@ -96,7 +79,7 @@ class CLIRunner(RunnerBase):
         """Execute the requested function handler with the input provided on the command line."""
         self.logger = kwargs.get('logger', None)
         if self.logger is None:
-            self.logger = _new_cli_logger()
+            self.logger = new_logger()
 
         self.args = self.parser.parse_args()
         self._verify_arguments()
@@ -135,21 +118,7 @@ class CLIRunner(RunnerBase):
         return files
 
     def _write_response(self, req: Request, resp: Union[Response, None]):
-        if resp is None or not isinstance(resp, Response):
-            msg = f'Object is not of type {Response.__base__.__name__}. Got {type(resp)} instead.'
-            resp = Response(errors=[APIError(code=INTERNAL_SERVER_ERROR, message=msg)])
-
-        if resp.code == 0 and resp.errors is not None and len(resp.errors) > 0:
-            for e in resp.errors:
-                e_code = e.code
-                if type(e_code) is not int and e_code is not None:
-                    e_code = int(e_code)
-                if type(e_code) is int and 100 <= e.code and resp.code < e.code < 600:
-                    resp.code = e_code
-
-        resp.header = self._resp_headers(req, resp)
-        payload_dict = response_to_dict(resp)
-        payload = json.dumps(payload_dict)
+        resp, payload = render_response(req, resp, self.logger)
 
         print('')
         print(f'Status code: {resp.code}')
@@ -159,28 +128,3 @@ class CLIRunner(RunnerBase):
             print(f'Response Header: {k}: {v}')
         print('Response Payload:')
         print(payload)
-
-    def _resp_headers(self, req: Request, resp: Response):
-        headers = {}
-        if resp.header is not None and len(resp.header) > 0:
-            for k, v in resp.header.items():
-                if v is None or len(v) == 0:
-                    continue
-                headers[canonize_header(k)] = v
-
-        if req.params is None or req.params.header is None or len(req.params.header) == 0:
-            return headers
-
-        req_header = req.params.header
-        self._take_header('X-Cs-Executionid', req_header, headers)
-        self._take_header('X-Cs-Origin', req_header, headers)
-        self._take_header('X-Cs-Traceid', req_header, headers)
-
-        headers = {k: ';'.join(v) for k, v in headers}
-        return headers
-
-    def _take_header(self, key: str, src_header: Dict[str, List[str]], dst_header: Dict[str, List[str]]):
-        value = src_header.get(key, [])
-        if len(value) == 0:
-            return
-        dst_header[key] = value

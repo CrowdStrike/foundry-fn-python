@@ -39,6 +39,10 @@ def dict_to_request(d: dict) -> Request:
     :param d: Dictionary instance to attempt to map.
     :return: :class:`Request` instance populated by the given dictionary.
     """
+    _require_dict('request payload', d)
+    _require_dict('params', d.get('params'))
+    for k in ('header', 'query'):
+        _require_dict(f'params.{k}', (d.get('params') or {}).get(k))
     req = dict_to_dataclass(d, Request())
     req.params = dict_to_dataclass(d.get('params', None), RequestParams())
     if req.params.header is not None and len(req.params.header) > 0:
@@ -47,6 +51,11 @@ def dict_to_request(d: dict) -> Request:
             h[canonize_header(k)] = v
         req.params.header = h
     return req
+
+
+def _require_dict(name: str, v):
+    if v is not None and not isinstance(v, dict):
+        raise TypeError(f'{name} must be an object, got {type(v).__name__}')
 
 
 def dict_to_dataclass(d: Union[dict, None], dc) -> Union[None, dataclass]:
