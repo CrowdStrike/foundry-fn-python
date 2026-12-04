@@ -23,7 +23,7 @@ class APIError:
 class Request:
     """Defines the data model for request provided to the function handler."""
 
-    access_token: str = field(default='')
+    access_token: str = field(default='', repr=False)
     body: Dict[str, Any] = field(default_factory=lambda: {})
     context: Dict[str, Any] = field(default_factory=lambda: {})
     files: Dict[str, bytes] = field(default_factory=lambda: {})
