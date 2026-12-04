@@ -62,3 +62,7 @@ class TestRequest(unittest.TestCase):
         actual = dict_to_request(payload)
 
         self.assertEqual(expected, actual, f'expected={expected} but got {actual}')
+
+    def test_repr_excludes_access_token(self):
+        token = 'super-secret-bearer-token'
+        self.assertNotIn(token, repr(Request(access_token=token)))
